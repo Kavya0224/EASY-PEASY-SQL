@@ -24,6 +24,7 @@
 16. [Views](#16-views)
 17. [Indexes](#17-indexes)
 18. [Foreign Key Constraints & Actions](#18-foreign-key-constraints--actions)
+19. [Window Functions — ROW_NUMBER, RANK, DENSE_RANK](#19-window-functions--row_number-rank-dense_rank)
 
 ---
 
@@ -1128,6 +1129,207 @@ ON UPDATE SET NULL;
 | `CASCADE` | *"If parent dies, children die too"* |
 | `SET NULL` | *"Parent gone, but child survives alone"* |
 | `RESTRICT` | *"Can't delete parent if children exist"* |
+
+---
+
+## 19. Window Functions — ROW_NUMBER, RANK, DENSE_RANK
+
+> **Window Functions** perform calculations **across a set of rows related to the current row** — without collapsing them into a single result like aggregate functions do.
+> They use the `OVER()` clause to define the "window" (partition + order) of rows to operate on.
+
+```
+Aggregate Function  →  Many rows collapse into ONE result
+Window Function     →  Many rows, each row KEEPS its own result
+```
+
+### Syntax
+
+```sql
+FUNCTION_NAME() OVER (
+  PARTITION BY column    -- optional: divide into groups
+  ORDER BY column        -- required for ranking functions
+)
+```
+
+| Clause | Purpose |
+|---|---|
+| `PARTITION BY` | Divides rows into groups (like GROUP BY, but rows are not collapsed) |
+| `ORDER BY` | Defines the order within each partition for ranking |
+
+---
+
+### Setup Example
+
+```sql
+CREATE TABLE employees (
+  id         INT,
+  name       VARCHAR(50),
+  department VARCHAR(50),
+  salary     INT
+);
+
+INSERT INTO employees VALUES
+(1, 'Amit',   'HR',      60000),
+(2, 'Neha',   'HR',      70000),
+(3, 'Ravi',   'HR',      70000),
+(4, 'Kavya',  'IT',      90000),
+(5, 'Arjun',  'IT',      85000),
+(6, 'Simran', 'IT',      85000),
+(7, 'Dev',    'Finance', 75000);
+```
+
+---
+
+### 1️⃣ ROW_NUMBER()
+
+> Assigns a **unique sequential number** to each row within its partition.
+> Even if two rows have the **same value**, they get **different numbers** — no ties allowed.
+
+```sql
+SELECT
+  name,
+  department,
+  salary,
+  ROW_NUMBER() OVER (PARTITION BY department ORDER BY salary DESC) AS row_num
+FROM employees;
+```
+
+**Result:**
+
+| name   | department | salary | row_num |
+|--------|------------|--------|---------|
+| Neha   | HR         | 70000  | 1       |
+| Ravi   | HR         | 70000  | 2       |
+| Amit   | HR         | 60000  | 3       |
+| Kavya  | IT         | 90000  | 1       |
+| Arjun  | IT         | 85000  | 2       |
+| Simran | IT         | 85000  | 3       |
+| Dev    | Finance    | 75000  | 1       |
+
+> 💡 Notice: Neha and Ravi both earn 70000 in HR, but get row numbers **1 and 2** — no tie.
+> The tie is broken arbitrarily (or by a secondary sort column if specified).
+
+**Use Case:** Picking exactly the **top 1 row** per group (e.g., highest-paid employee per department).
+
+```sql
+-- Get the highest-paid employee in each department
+SELECT * FROM (
+  SELECT
+    name, department, salary,
+    ROW_NUMBER() OVER (PARTITION BY department ORDER BY salary DESC) AS rn
+  FROM employees
+) ranked
+WHERE rn = 1;
+```
+
+---
+
+### 2️⃣ RANK()
+
+> Assigns a **rank** to each row within its partition based on order.
+> If two rows have the **same value**, they get the **same rank** — but the next rank **skips** (gap created).
+
+```sql
+SELECT
+  name,
+  department,
+  salary,
+  RANK() OVER (PARTITION BY department ORDER BY salary DESC) AS rnk
+FROM employees;
+```
+
+**Result:**
+
+| name   | department | salary | rnk |
+|--------|------------|--------|-----|
+| Neha   | HR         | 70000  | 1   |
+| Ravi   | HR         | 70000  | 1   |
+| Amit   | HR         | 60000  | 3   |
+| Kavya  | IT         | 90000  | 1   |
+| Arjun  | IT         | 85000  | 2   |
+| Simran | IT         | 85000  | 2   |
+| Dev    | Finance    | 75000  | 1   |
+
+> 💡 Neha and Ravi are both rank **1** (tie). The next rank jumps to **3** — rank 2 is **skipped**.
+> Arjun and Simran are both rank **2** in IT. Next would be rank **4** (rank 3 skipped).
+
+**Use Case:** Competition-style ranking where **ties share a rank** and gaps are acceptable (e.g., Olympic medals — two gold = no silver).
+
+---
+
+### 3️⃣ DENSE_RANK()
+
+> Same as `RANK()` — tied rows get the **same rank** — but the next rank does **NOT skip** (no gaps).
+
+```sql
+SELECT
+  name,
+  department,
+  salary,
+  DENSE_RANK() OVER (PARTITION BY department ORDER BY salary DESC) AS dense_rnk
+FROM employees;
+```
+
+**Result:**
+
+| name   | department | salary | dense_rnk |
+|--------|------------|--------|-----------|
+| Neha   | HR         | 70000  | 1         |
+| Ravi   | HR         | 70000  | 1         |
+| Amit   | HR         | 60000  | 2         |
+| Kavya  | IT         | 90000  | 1         |
+| Arjun  | IT         | 85000  | 2         |
+| Simran | IT         | 85000  | 2         |
+| Dev    | Finance    | 75000  | 1         |
+
+> 💡 Neha and Ravi are both rank **1** (tie). Next rank is **2** — no gap.
+> Compare with `RANK()` where it jumped to 3.
+
+**Use Case:** When you want **no gaps** in ranking sequence (e.g., salary grade levels, leaderboard tiers).
+
+---
+
+### 📊 Side-by-Side Comparison
+
+Using just the HR department for clarity:
+
+| name  | salary | ROW_NUMBER | RANK | DENSE_RANK |
+|-------|--------|------------|------|------------|
+| Neha  | 70000  | 1          | 1    | 1          |
+| Ravi  | 70000  | 2          | 1    | 1          |
+| Amit  | 60000  | 3          | 3    | 2          |
+
+| Function | Ties get same rank? | Gaps in sequence? | Unique per row? |
+|---|---|---|---|
+| `ROW_NUMBER()` | ❌ No | ❌ No | ✅ Always unique |
+| `RANK()` | ✅ Yes | ✅ Yes (skips) | ❌ Not unique |
+| `DENSE_RANK()` | ✅ Yes | ❌ No (no gaps) | ❌ Not unique |
+
+---
+
+### 🧠 Quick Memory Trick
+
+```
+ROW_NUMBER  →  "Just count — no mercy for ties"         → 1, 2, 3, 4
+RANK        →  "Fair tie, but gap after"                → 1, 1, 3, 4
+DENSE_RANK  →  "Fair tie, no gap, stay close"           → 1, 1, 2, 3
+```
+
+---
+
+### Without PARTITION BY
+
+> If you omit `PARTITION BY`, the function treats the **entire table** as one single group.
+
+```sql
+SELECT
+  name,
+  salary,
+  RANK() OVER (ORDER BY salary DESC) AS overall_rank
+FROM employees;
+```
+
+> 💡 This gives a **global ranking** across all departments, not per-department.
 
 ---
 
